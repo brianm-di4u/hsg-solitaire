@@ -568,8 +568,23 @@
   }
   @media (orientation:landscape) and (max-height:360px){
     #tools{gap:4px;padding:4px}
-    .tb{gap:1px;padding:2px;font-size:.56rem}
+    /* In the site player a phone on its side leaves ~256px for the rail: the five buttons share it (>=36px each) instead of pushing New off the bottom. */
+    .tb{gap:1px;padding:2px;font-size:.56rem;min-height:36px}
     .tb svg{width:17px;height:17px}
+  }
+  /* Android's Back gesture is a swipe in from either side edge (24dp by default, ~32dp at high sensitivity; a CSS px is a dp there).
+     A tap that drifts inside that strip is read as Back and leaves the page, so on Android no button may start in it: the brass
+     rails and bars still reach the edge, only the buttons move in. iOS and desktop keep their layout. */
+  html.android{--edge-guard:32px}
+  html.android #tools{padding-left:var(--edge-guard);padding-right:var(--edge-guard)}
+  html.android #bar{padding-left:var(--edge-guard);padding-right:var(--edge-guard)}
+  @media (orientation:landscape) and (max-height:500px){
+    html.android #tools{width:calc(60px + var(--edge-guard));padding-left:6px;padding-right:var(--edge-guard)}
+    html.android.lh #tools{padding-left:var(--edge-guard);padding-right:6px}
+  }
+  @media (orientation:landscape) and (max-height:360px){
+    html.android #tools{width:calc(62px + var(--edge-guard));padding-left:4px;padding-right:var(--edge-guard)}
+    html.android.lh #tools{padding-left:var(--edge-guard);padding-right:4px}
   }
   #coach,#tabNote{position:relative;width:max-content;max-width:100%;display:flex;align-items:center;gap:8px;pointer-events:auto;
     background:rgba(16,24,19,.94);color:var(--lac-ink);border:1px solid rgba(233,200,115,.6);box-shadow:0 4px 14px rgba(0,0,0,.45);
@@ -2636,6 +2651,7 @@ const activeScoring = () => (settings.scoring === 'none' ? 'none' : S && SETTING
 let lastWin = null;
 function onWin(delay) {
   loadArt(LATE_ART); // the ticket stock, ready long before the ceremony ends
+  disarmBackGuard(); // a won table has nothing left to lose, so Back leaves at once
   tickClock(); syncShared();
   const k = modeKey(S.mode, S.opts); const st = statFor(k);
   const scoring = activeScoring(), isTimed = S.mode !== 'spider' && scoring === 'timed', scoredMode = scoring !== 'none';
@@ -2799,6 +2815,8 @@ function resumeSaved() {
 // 7. Art: suits, faces, court archetypes, card backs, tables, skyline (all procedural)
 // --- Painted art: assets/*.webp (generated, packed by shared/test-harness/art-pack.mjs) ---------
 const ART_ON = !/[?&]art=0\b/.test(location.search);
+// Android browsers turn a swipe in from either side edge into Back (see --edge-guard and the Back guard).
+const IS_ANDROID = /Android/i.test(navigator.userAgent || '');
 const art = {}, artWant = new Set(), artFails = new Map();
 let artTick = 0, artPending = 0;
 const artDirty = { sprites: false, table: false, sky: false, hands: false };
@@ -4692,7 +4710,7 @@ function dragAnimating(t) {
   return t < drag.t0 + 85 || Math.abs(drag.tilt || 0) > .002 || Math.abs(drag.vx || 0) > .2;
 }
 function loop() {
-  rafId = 0; if (frozenAt !== null) return; const t = now();
+  rafId = 0; if (frozenAt !== null || canvasLost) return; const t = now(); // a lost canvas draws nothing; recoverCanvases() restarts the loop
   const skipEma = tableDirty || skipFxSample; skipFxSample = false;
   frame(t); const ft = now() - t; fstat.n++; fstat.sum += ft; if (ft > fstat.max) fstat.max = ft; if (fstat.xs.length < 4000) fstat.xs.push(ft);
   if (!skipEma) {
@@ -7153,6 +7171,40 @@ window.addEventListener('pagehide', () => {
   if (AC) { try { AC.suspend().catch(() => {}); } catch (e) { /* context already closed */ } }
 });
 
+// --- Android Back guard ---
+// Android's Back (an edge swipe or the Back key) leaves the page, and on a tab's first page it closes the tab, so a stray swipe
+// would end a game in progress. While a game is live the table keeps one extra history entry: the first Back lands on it,
+// closes an open dialog or says how to leave, and the next Back leaves as usual. The entry is pushed from a press (Chrome
+// skips entries pushed without one) and is never put back on its own, so the guard costs at most one extra Back.
+const BG = { android: IS_ANDROID, armed: false, skip: 0, arms: 0, caught: 0 };
+const onGuardEntry = () => { try { return !!(history.state && history.state.hsgGuard); } catch (e) { return false; } };
+const backGuardLive = () => BG.android && !titleOn && !!S && !S.won && !finishRun && !winTimer && !cascade;
+function armBackGuard() {
+  if (BG.armed || !backGuardLive()) return;
+  try { history.pushState({ hsgGuard: 1 }, ''); BG.armed = true; BG.arms++; } catch (e) { /* history locked (sandboxed frame) */ }
+}
+function disarmBackGuard() {
+  if (!BG.armed) return;
+  BG.armed = false;
+  // Step off the entry so the next Back leaves at once instead of landing on a guard that no longer guards anything.
+  if (onGuardEntry()) { BG.skip++; try { history.back(); } catch (e) { BG.skip--; } }
+}
+for (const ev of ['pointerup', 'click', 'keydown']) document.addEventListener(ev, () => { if (BG.android && !BG.armed) setTimeout(armBackGuard, 0); }, { passive: true, capture: true }); // after the press's own handler, so Continue on the title arms the table it opens
+window.addEventListener('popstate', () => {
+  const was = BG.armed;
+  BG.armed = onGuardEntry();
+  if (BG.skip) { BG.skip--; return; }
+  if (!was || BG.armed) return;
+  BG.caught++;
+  cancelDrag();
+  if (modalKind) { closeModal(true); return; }
+  if (now() - modalClosedAt < 700) return; // Android hands the swipe's first touch to the page before taking it as Back, and on the backdrop that touch already closed the dialog
+  if (!backGuardLive()) return;
+  flushSave();
+  toast('Go back again to leave the table.');
+});
+window.addEventListener('pageshow', () => { BG.armed = onGuardEntry(); BG.skip = 0; });
+
 $('#bNew').onclick = () => { initAudio(); confirmAbandon({ mode: S ? S.mode : 'klondike' }); };
 // After a mouse or touch press on a toolbar button the keys belong to the table again (a keyboard press keeps its focus, so Tab and Enter still work).
 const backToTable = (e) => { if (e.detail > 0 && !modalKind && !titleOn) cv.focus({ preventScroll: true }); };
@@ -7314,6 +7366,7 @@ function showTitle(on, instant) {
     if (cascade) { if (cascade.timer) clearTimeout(cascade.timer); cascade = null; }
   }
   if (on && saveTimer) flushSave();
+  if (on) disarmBackGuard();
   titleOn = on; titleEl.classList.toggle('on', on); syncInert(); syncMirror(); if (on) tabNoteHide();
   if (on && fontRebakePending) flushFontRebake();
   if (!on && was && !instant && !reducedMotion()) {
@@ -7344,7 +7397,7 @@ function showTitle(on, instant) {
 // --- Dialogs ---
 const sheet = $('#sheet'), sheetFrame = $('#sheetFrame'), modalEl = $('#modal');
 const modalStack = [];
-let modalData = null, modalOpener = null, modalExitTimer = 0;
+let modalData = null, modalOpener = null, modalExitTimer = 0, modalClosedAt = -1e9;
 function clearModalExit() {
   clearTimeout(modalExitTimer); modalExitTimer = 0;
   modalEl.classList.remove('closing'); sheetFrame.style.width = ''; sheetFrame.style.height = '';
@@ -7372,7 +7425,7 @@ function closeModal(back) {
   if (!modalKind) { clearModalExit(); return; }
   const popBack = !!(back && modalStack.length);
   const fr = !popBack && !reducedMotion() && modalEl.classList.contains('on') ? sheetFrame.getBoundingClientRect() : null;
-  const was = modalKind; modalKind = null; modalData = null; modalAnimUntil = 0; modalEl.classList.remove('on'); sheet.innerHTML = '';
+  const was = modalKind; modalKind = null; modalData = null; modalAnimUntil = 0; modalClosedAt = now(); modalEl.classList.remove('on'); sheet.innerHTML = '';
   clearModalExit();
   if (was === 'win') { clearWinTimers(); musicHush = false; updateHUD(); }
   if (was === 'backs') evictUnusedArt();
@@ -8383,12 +8436,42 @@ window.addEventListener('resize', () => resize());
 if (window.visualViewport) visualViewport.addEventListener('resize', () => { const r = stage.getBoundingClientRect(); if (Math.round(r.width) !== W || Math.round(r.height) !== H) resize(); });
 if (reduceQuery && reduceQuery.addEventListener) reduceQuery.addEventListener('change', () => { reduceSeen = !!reduceQuery.matches; syncMotion(); });
 
+// Canvas context loss. When the browser's GPU process restarts (memory pressure, a driver reset, a long stay in the
+// background) every accelerated canvas comes back blank, the cached card sprites included, and nothing redrew them until
+// the next resize: a live game with blank cards. Drop every cached canvas and repaint once the context is back.
+let canvasLost = false, canvasRecoveries = 0, recoverTimer = 0;
+function recoverCanvases() {
+  recoverTimer = 0;
+  if (ctx.isContextLost && ctx.isContextLost()) return; // still lost: contextrestored brings us back here
+  canvasLost = false; canvasRecoveries++;
+  sprites.clear(); handSprites.clear(); freeSkyCache(); grainCanvas = null; puffCanvas = null;
+  if (cascade) cascade.cleanTbl = null;
+  tableDirty = true; skipFxSample = true;
+  if (S && W) { relayout(true); markDirty(); }
+  if (titleOn) { drawSky(now()); paintHands(); }
+  if (modalKind === 'daily' || modalKind === 'help') paintHands('#sheet');
+}
+const queueRecover = () => { if (!recoverTimer) recoverTimer = setTimeout(recoverCanvases, 0); }; // the three canvases report together: repaint once
+for (const c of [cv, tcv, amb]) {
+  c.addEventListener('contextlost', () => { canvasLost = true; });
+  c.addEventListener('contextrestored', queueRecover);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && (canvasLost || (ctx.isContextLost && ctx.isContextLost()))) { canvasLost = true; queueRecover(); } });
+
 // 15. Test hooks (window.__game; see MECHANICS §9)
 const noteOf = (u) => (S.up[u] ? '' : '#') + RANKS[card(u).r - 1] + SUITS[card(u).s];
 function notePiles() { const o = {}; for (const id in S.piles) o[id] = S.piles[id].map(noteOf); return o; }
 function sceneName() { return modalKind || (titleOn ? 'title' : S ? 'game' : 'title'); }
 window.__game = {
   seed(n) { nextDeal = Math.max(1, Math.floor(n)); return true; },
+  // Android Back guard (see armBackGuard). {android:true|false} turns the Android behaviour (guard and edge insets) on or off for tests.
+  backGuard(o) {
+    if (o && typeof o.android === 'boolean') { BG.android = o.android; document.documentElement.classList.toggle('android', o.android); if (!o.android) disarmBackGuard(); }
+    if (o && o.arm) armBackGuard();
+    return { android: BG.android, armed: BG.armed, onEntry: onGuardEntry(), live: backGuardLive(), arms: BG.arms, caught: BG.caught };
+  },
+  // Canvas context-loss recovery (see recoverCanvases).
+  canvasLoss() { return { lost: canvasLost, recoveries: canvasRecoveries, sprites: sprites.size }; },
   getState() {
     tickClock(); // elapsedMs is otherwise only as fresh as the last half-second tick
     if (!S) return { scene: sceneName(), modal: modalKind, settings: Object.assign({}, settings) };
@@ -8671,6 +8754,7 @@ try {
 uiReady = true;
 buildTitle();
 document.documentElement.classList.toggle('lh', !!settings.leftHanded);
+document.documentElement.classList.toggle('android', IS_ANDROID); // keeps buttons out of the Back-gesture edge strips (CSS --edge-guard)
 syncMotion();
 resize(true);
 {

@@ -17,6 +17,48 @@
 > court set, card motion, the skylight-rosette ceremony, a lacquer and brass shell, and bundled fonts. It also
 > covers the review scores, performance and the new research.
 
+
+## Fix: Undo on Android sometimes left the game (2026-12-10, branch `fix/android-edge-back`)
+
+**Report.** A player on Android said that tapping Undo mid-game sometimes threw the browser out of the game. It could not be
+reproduced on an iPhone in Chrome.
+
+**Cause (reproduced on an Android 16 / Chrome 133 emulator with gesture navigation, against the live site).** On a phone held
+sideways the short-landscape layout turns the toolbar into a rail flush with the screen edge: every rail button ended 4 CSS px
+from the edge (8 px for New and Finish in portrait). Android reads a swipe that starts inside the ~24 dp strip at either side edge
+as Back (a CSS px is a dp there). A clean tap on the outer part of Undo still worked, but a tap that started at its outer edge and
+drifted ~30 px inward was taken as Back: Chrome left the page, and when the game was the tab's first page Back closed the tab,
+which looks like the browser exiting. iOS has no right-edge Back gesture, which is why the iPhone never showed it.
+
+**Fixes (all in `index.html`).**
+- **Edge insets, Android only.** At startup `html.android` is set from the user agent. Under it the toolbar and the top bar keep
+  32 CSS px clear at both side edges (Android's strip is 24 dp by default, ~32 dp at its highest sensitivity); the brass rails and
+  bars still reach the edge, only the buttons move in. iOS and desktop layouts are unchanged.
+- **Back guard, Android only, while a game is live.** The first press on a live table adds one history entry. A Back then lands on
+  it: an open dialog closes, otherwise the game saves and a toast says "Go back again to leave the table." The entry is never put
+  back on its own, so the next Back leaves as usual. The title screen, a won table and Finish/ceremony are never guarded, and the
+  title screen and a win step off an armed entry. Inside the site player the entry belongs to the game frame.
+- **Rail fits the site player (all platforms).** At 863x304 (a phone on its side in the portal, frame ~863x256) the rail's five
+  buttons overflowed and New hung 12 px off the bottom. In frames up to 360 px tall the buttons now share the rail (38 px each).
+- **Canvas context loss.** After Chrome's GPU process restarted, the game kept running but every card was blank until a resize:
+  the cached card sprites had lost their contents and nothing listened for it. `contextlost`/`contextrestored` on the three
+  canvases (and a check when the tab becomes visible) now drop every cached canvas and repaint once.
+
+**Verified on the emulator (Chrome 133, gesture navigation).** Landscape, right- and left-handed: a tap starting at Undo's
+outer edge and drifting inward now performs Undo; a swipe from the screen edge shows the toast and stays, and the next one leaves.
+Portrait: New near the left edge opens its confirm; a Back swipe closes it (Android hands the swipe's first touch to the page,
+which already closes the dialog from its backdrop, so the guard then stays quiet), and the next one leaves. The same inside a
+same-origin frame like the site player. A deliberate GPU-process crash (`chrome://gpucrash` in another tab) fired
+`contextlost`/`contextrestored` on the table canvases; the game recovered once and the cards were drawn.
+
+**Not a game bug.** The emulator's host-GPU path stalls on any GPU-accelerated 2D canvas animation (a 52-sprite page with no game
+code stalled the same way); the game ran smoothly with canvases forced to software. No change was made for it.
+
+**Tests.** New `tests/android-edge.test.mjs` (android-01..05): button and bar insets at seven sizes including left-handed, the
+rail fit at 863x256 / 844x300 / 844x390 without Android, the Back guard (caught once, closes a dialog, then leaves), stepping off
+on the title screen and after a win, and the repaint after a context restore. New hooks: `backGuard()`, `canvasLoss()`
+(MECHANICS §9).
+
 ---
 
 ## Historical v1 baseline (preserved for provenance)
